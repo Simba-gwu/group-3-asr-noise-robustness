@@ -1,0 +1,55 @@
+{
+  "config": {
+    "model_key": "wav2vec2-base-960h",
+    "model_id": "facebook/wav2vec2-base-960h",
+    "revision_requested": "22aad52d435eb6dbaf354bdad9b0da84ce7d6156",
+    "resolved_commit": "22aad52d435eb6dbaf354bdad9b0da84ce7d6156",
+    "decoding": {
+      "method": "ctc_argmax",
+      "language_model": null
+    },
+    "device": "cuda:0",
+    "dtype": "torch.float32",
+    "device_name": "NVIDIA A10G",
+    "normalizer_id": "whisper-EnglishTextNormalizer/transformers-5.14.1/spelling-none",
+    "split": "dev",
+    "selection": "full",
+    "conditions": [
+      "denoised_clean"
+    ],
+    "sample_rate": 16000
+  },
+  "sessions": [
+    {
+      "started_at": "2026-12-05T04:37:30+00:00",
+      "python": "3.14.4",
+      "argv": [
+        "/home/ubuntu/group-3-asr-noise-robustness/asr_evaluation/evaluate_asr.py",
+        "run",
+        "--model",
+        "wav2vec2-base-960h",
+        "--split",
+        "dev",
+        "--conditions",
+        "denoised_clean",
+        "--revision",
+        "22aad52d435eb6dbaf354bdad9b0da84ce7d6156"
+      ],
+      "model_key": "wav2vec2-base-960h",
+      "model_id": "facebook/wav2vec2-base-960h",
+      "revision_requested": "22aad52d435eb6dbaf354bdad9b0da84ce7d6156",
+      "resolved_commit": "22aad52d435eb6dbaf354bdad9b0da84ce7d6156",
+      "dtype": "torch.float32",
+      "decoding": {
+        "method": "ctc_argmax",
+        "language_model": null
+      },
+      "torch": "2.15.0+cu132",
+      "transformers": "5.14.1",
+      "device": "cuda:0",
+      "device_name": "NVIDIA A10G",
+      "git_commit": "81001c9d011fe96b569519e8118b06654a191142",
+      "git_dirty": true
+    }
+  ]
+}

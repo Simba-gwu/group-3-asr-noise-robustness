@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -517,3 +518,76 @@ def test_cross_model_hardware_difference_warns(capsys):
     df.loc[1, "device_name"] = "GPU-B"
     ev.summarize(df)
     assert "cross-model RTF comparison is NOT valid" in capsys.readouterr().err
+
+
+# --------------------------------------------------------------------------- denoised-clean control
+def _add_denoised_clean_wavs(project: Path) -> None:
+    den = pd.read_csv(project / "denoised_metadata.csv")
+    for out in den.loc[den.audio_type == "clean", "output"]:
+        _wav(project / out)
+
+
+def test_denoised_clean_manifest_is_one_record_per_utterance(project):
+    _add_denoised_clean_wavs(project)
+    m = _manifest(project, conditions=["denoised_clean"], expected_utterances=2)
+    assert m.condition.value_counts().to_dict() == {"denoised_clean": 2}
+    assert m.record_id.tolist() == ["dev/denoised_clean/1-10-0001", "dev/denoised_clean/2-20-0002"]
+    assert m.audio_path.tolist() == ["data/denoised/clean/dev/1-10-0001.wav", "data/denoised/clean/dev/2-20-0002.wav"]
+    assert m.snr_db.isna().all() and (m.noise_type == ev.CLEAN_NOISE_TYPE).all()
+    assert set(m.reference[m.utt_id == "2-20-0002"]) == {"I'M TWENTY FIVE"}
+    assert ev.validate_audio_files(m, project)["files_checked"] == 2
+
+
+def test_main_conditions_unchanged_by_control(project):
+    assert ev.CONDITIONS == ("clean", "noisy", "denoised_noisy")  # the final analysis depends on this
+    assert _manifest(project).condition.value_counts().to_dict() == {"clean": 2, "noisy": 18, "denoised_noisy": 18}
+
+
+def test_missing_denoised_clean_row_fails(project):
+    den = pd.read_csv(project / "denoised_metadata.csv")
+    den = den.drop(den.index[(den.audio_type == "clean") & (den.split == "dev")][0])
+    den.to_csv(project / "denoised_metadata.csv", index=False)
+    with pytest.raises(ev.ValidationError, match="denoised clean metadata do not match"):
+        _manifest(project, conditions=["denoised_clean"])
+
+
+def test_denoised_clean_path_pointing_at_original_fails(project):
+    den = pd.read_csv(project / "denoised_metadata.csv")
+    clean_rows = den.audio_type == "clean"
+    den.loc[clean_rows, "output"] = den.loc[clean_rows, "input"]
+    den.to_csv(project / "denoised_metadata.csv", index=False)
+    with pytest.raises(ev.ValidationError, match="Denoised clean paths"):
+        _manifest(project, conditions=["denoised_clean"])
+
+
+def test_control_run_gets_its_own_output_file():
+    assert ev.default_output("whisper-small", "test", None) == Path("results/asr/test/predictions_whisper-small.csv")
+    assert ev.default_output("whisper-small", "test", None, ["denoised_clean"]) == \
+        Path("results/asr/test/predictions_whisper-small_denoised_clean.csv")
+    assert ev.default_output("whisper-small", "dev", 10, ["denoised_clean"]) == \
+        Path("results/asr/pilot/dev/predictions_whisper-small_denoised_clean_pilot10.csv")
+
+
+def test_control_run_completeness_and_summary(project, normalizer, tmp_path):
+    _add_denoised_clean_wavs(project)
+    m = _manifest(project, conditions=["denoised_clean"])
+    out = tmp_path / "pred_denoised_clean.csv"
+    _run(m, FakeTranscriber(), normalizer, out, project, conditions=["denoised_clean"], warmup=0)
+    info = json.loads(ev.run_info_path(out).read_text())
+    assert info["config"]["conditions"] == ["denoised_clean"]
+
+    pred = ev.load_predictions([out])
+    comp = ev.completeness(pred.assign(split="dev")).set_index("condition")
+    assert list(comp.index) == ["denoised_clean"]  # main conditions are not expected in a control file
+    summary = ev.summarize(pred)
+    assert set(summary.level) == {"cell"}  # no noise-type / SNR roll-ups for an unmixed condition
+    assert summary.condition.tolist() == ["denoised_clean"]
+
+
+def test_control_run_refuses_main_predictions_file(project, normalizer, tmp_path):
+    _add_denoised_clean_wavs(project)
+    out = tmp_path / "pred.csv"
+    _run(_manifest(project), FakeTranscriber(), normalizer, out, project, warmup=0)
+    with pytest.raises(ev.ValidationError, match="different configuration"):
+        _run(_manifest(project, conditions=["denoised_clean"]), FakeTranscriber(), normalizer, out, project,
+             conditions=["denoised_clean"], warmup=0)

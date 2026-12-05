@@ -25,7 +25,8 @@ are read as integers, so a metadata value of `20.0` matches `20`. Denoised paths
 the `output` column and never rebuilt, so no path like `snr20.0` can appear. Each denoised path is
 also checked against its keys.
 
-Denoised clean audio (`data/denoised/clean/`) exists but is **not** part of this experiment.
+Denoised clean audio (`data/denoised/clean/`) is **not** part of the main experiment above. It is
+evaluated separately as the proposal's control condition; see [Denoised-clean control](#5-denoised-clean-control).
 
 ### Expected counts (per model)
 
@@ -223,3 +224,42 @@ Before computing anything, it checks that:
 utterance IDs with replacement. The same draw is applied to both models and to every condition,
 noise type and SNR, so model differences and noisy-vs-denoised changes are compared on the same
 utterances. The same seed always gives identical numbers.
+
+### 5. Denoised-clean control
+
+The proposal's fourth condition: each model transcribes the **denoised clean** recordings
+(`audio_type == clean` in `denoised_metadata.csv`), which shows whether denoising by itself distorts speech.
+If the denoiser were harmless, WER would not change between clean and denoised clean audio.
+
+It runs as a separate condition, `denoised_clean`, written to its own file
+(`predictions_{model}_denoised_clean.csv`), so the main predictions, their `run_info.json`, the summaries,
+the final analysis and the dashboard are unchanged. The main experiment's `CONDITIONS` stay exactly
+`clean`, `noisy`, `denoised_noisy`.
+
+The control is only comparable with the clean condition if it uses the **same frozen settings** as the
+main runs: model revision, decoding, normalizer (same `transformers` version), device, dtype and GPU.
+`denoised_clean_control` checks all of these against the main `run_info.json` before computing anything.
+
+```bash
+python -m asr_evaluation.evaluate_asr manifest --split dev --conditions denoised_clean   # 100 records
+python -m asr_evaluation.evaluate_asr manifest --split test --conditions denoised_clean  # 300 records
+
+for split in dev test; do
+  extra=""; [ "$split" = test ] && extra="--confirm-test-run"
+  python -m asr_evaluation.evaluate_asr run --model whisper-small --split $split --conditions denoised_clean \
+      --revision <whisper commit from the main run_info.json> $extra
+  python -m asr_evaluation.evaluate_asr run --model wav2vec2-base-960h --split $split --conditions denoised_clean \
+      --revision <wav2vec2 commit from the main run_info.json> $extra
+done
+
+python -m asr_evaluation.denoised_clean_control   # options: --n-boot 2000 --seed 6312 --reports-dir reports/asr
+```
+
+| Output (in `reports/asr/`) | Contents |
+|---|---|
+| `denoised_clean_control.csv` | WER and CER for clean and denoised clean per model and split, the change (denoised clean - clean) with a paired bootstrap 95% CI, substitution / deletion / insertion totals, and how many utterances got worse, better or stayed the same |
+| `denoised_clean_control.md` | Short write-up of the same numbers, plus the test utterances whose WER increased most |
+
+The bootstrap uses the same seed, replicate count and utterance resampling as `analyze_results`.
+If the denoiser settings change (for example after the denoising-strength comparison), regenerate
+`data/denoised/` and rerun this control with a new `--output`.

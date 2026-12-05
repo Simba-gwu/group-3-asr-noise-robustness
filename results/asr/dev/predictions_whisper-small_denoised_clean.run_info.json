@@ -1,0 +1,63 @@
+{
+  "config": {
+    "model_key": "whisper-small",
+    "model_id": "openai/whisper-small",
+    "revision_requested": "973afd24965f72e36ca33b3055d56a652f456b4d",
+    "resolved_commit": "973afd24965f72e36ca33b3055d56a652f456b4d",
+    "decoding": {
+      "language": "en",
+      "task": "transcribe",
+      "num_beams": 1,
+      "do_sample": false,
+      "return_timestamps": false,
+      "temperature_fallback": false
+    },
+    "device": "cuda:0",
+    "dtype": "torch.float32",
+    "device_name": "NVIDIA A10G",
+    "normalizer_id": "whisper-EnglishTextNormalizer/transformers-5.14.1/spelling-none",
+    "split": "dev",
+    "selection": "full",
+    "conditions": [
+      "denoised_clean"
+    ],
+    "sample_rate": 16000
+  },
+  "sessions": [
+    {
+      "started_at": "2026-12-05T04:36:50+00:00",
+      "python": "3.14.4",
+      "argv": [
+        "/home/ubuntu/group-3-asr-noise-robustness/asr_evaluation/evaluate_asr.py",
+        "run",
+        "--model",
+        "whisper-small",
+        "--split",
+        "dev",
+        "--conditions",
+        "denoised_clean",
+        "--revision",
+        "973afd24965f72e36ca33b3055d56a652f456b4d"
+      ],
+      "model_key": "whisper-small",
+      "model_id": "openai/whisper-small",
+      "revision_requested": "973afd24965f72e36ca33b3055d56a652f456b4d",
+      "resolved_commit": "973afd24965f72e36ca33b3055d56a652f456b4d",
+      "dtype": "torch.float32",
+      "decoding": {
+        "language": "en",
+        "task": "transcribe",
+        "num_beams": 1,
+        "do_sample": false,
+        "return_timestamps": false,
+        "temperature_fallback": false
+      },
+      "torch": "2.15.0+cu132",
+      "transformers": "5.14.1",
+      "device": "cuda:0",
+      "device_name": "NVIDIA A10G",
+      "git_commit": "81001c9d011fe96b569519e8118b06654a191142",
+      "git_dirty": true
+    }
+  ]
+}

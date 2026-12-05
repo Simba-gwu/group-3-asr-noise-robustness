@@ -7,6 +7,11 @@ Compares openai/whisper-small and facebook/wav2vec2-base-960h on three condition
   noisy           MUSAN mixture (path in mixtures.csv)
   denoised_noisy  noisereduce output for that mixture (output in denoised_metadata.csv)
 
+plus one optional control condition, run separately (--conditions denoised_clean):
+
+  denoised_clean  noisereduce output for the clean recording (audio_type == clean in
+                  denoised_metadata.csv); measures whether denoising alone distorts speech
+
 Metrics are corpus-level WER and CER (with substitution / deletion / insertion
 counts) and RTF = total inference seconds / total audio seconds, reported by
 model, split, condition, noise type and SNR.
@@ -47,7 +52,10 @@ import soundfile as sf
 # --------------------------------------------------------------------------- constants
 SAMPLE_RATE = 16_000
 SPLITS = ("dev", "test")
-CONDITIONS = ("clean", "noisy", "denoised_noisy")
+CONDITIONS = ("clean", "noisy", "denoised_noisy")  # main experiment; the final analysis expects exactly these
+CONTROL_CONDITIONS = ("denoised_clean",)  # proposal's control: does denoising by itself distort speech?
+ALL_CONDITIONS = (*CONDITIONS, *CONTROL_CONDITIONS)
+UNMIXED_CONDITIONS = ("clean", "denoised_clean")  # one record per utterance, no noise type or SNR
 NOISE_TYPES = ("speech", "music", "noise")
 SNRS_DB = (20, 10, 0)
 CELLS_PER_UTTERANCE = len(NOISE_TYPES) * len(SNRS_DB)  # 9 noisy (and 9 denoised) files per utterance
@@ -135,14 +143,14 @@ def coerce_snr(values: pd.Series, name: str = "snr_db") -> pd.Series:
 
 def make_record_id(split: str, condition: str, utt_id: str, noise_type: str | None = None,
                    snr_db: int | None = None) -> str:
-    if condition == "clean":
-        return f"{split}/clean/{utt_id}"
+    if condition in UNMIXED_CONDITIONS:
+        return f"{split}/{condition}/{utt_id}"
     return f"{split}/{condition}/{noise_type}/snr{int(snr_db)}/{utt_id}"
 
 
 def expected_counts(n_utterances: int, conditions: Sequence[str] = CONDITIONS) -> dict[str, int]:
     per_condition = {"clean": n_utterances, "noisy": n_utterances * CELLS_PER_UTTERANCE,
-                     "denoised_noisy": n_utterances * CELLS_PER_UTTERANCE}
+                     "denoised_noisy": n_utterances * CELLS_PER_UTTERANCE, "denoised_clean": n_utterances}
     return {c: per_condition[c] for c in conditions}
 
 
@@ -187,15 +195,29 @@ def load_denoised_noisy(path: Path) -> pd.DataFrame:
     return df[[*JOIN_KEYS, "output"]].rename(columns={"output": "denoised_path"})
 
 
+def load_denoised_clean(path: Path) -> pd.DataFrame:
+    """Denoised versions of the clean recordings: one row per (split, utt_id)."""
+    df = pd.read_csv(path, dtype={"split": str, "utt_id": str, "audio_type": str})
+    require_columns(df, ["split", "utt_id", "audio_type", "output"], str(path))
+    df = df[df["audio_type"] == "clean"].copy()
+    if df.empty:
+        _fail(f"{path}: no rows with audio_type == 'clean'")
+    dup = df.duplicated(["split", "utt_id"], keep=False)
+    if dup.any():
+        _fail(f"{path}: duplicated denoised clean rows",
+              df.loc[dup, ["split", "utt_id"]].drop_duplicates().itertuples(index=False))
+    return df[["split", "utt_id", "output"]].rename(columns={"output": "denoised_clean_path"})
+
+
 def build_manifest(mixtures_csv: Path, denoised_csv: Path, split: str,
                    conditions: Sequence[str] = CONDITIONS,
                    expected_utterances: int | None = None) -> pd.DataFrame:
     """One row per (utterance, condition, noise type, SNR) for one split."""
     if split not in SPLITS:
         _fail(f"Unknown split {split!r}; expected one of {SPLITS}")
-    unknown = set(conditions) - set(CONDITIONS)
+    unknown = set(conditions) - set(ALL_CONDITIONS)
     if unknown:
-        _fail(f"Unknown conditions {sorted(unknown)}; expected a subset of {CONDITIONS}")
+        _fail(f"Unknown conditions {sorted(unknown)}; expected a subset of {ALL_CONDITIONS}")
 
     mix = load_mixtures(mixtures_csv)
     mix = mix[mix["split"] == split].reset_index(drop=True)
@@ -250,6 +272,30 @@ def build_manifest(mixtures_csv: Path, denoised_csv: Path, split: str,
         merged["condition"] = "denoised_noisy"
         merged["audio_path"] = merged["denoised_path"]
         parts.append(merged)
+    if "denoised_clean" in conditions:
+        den = load_denoised_clean(denoised_csv)
+        den = den[den["split"] == split]
+        utts = mix.drop_duplicates("utt_id")
+        merged = utts.merge(den, on=["split", "utt_id"], how="outer", validate="one_to_one", indicator=True)
+        missing = merged[merged["_merge"] != "both"]
+        if len(missing):
+            _fail(f"Utterances and denoised clean metadata do not match one-to-one for split {split!r} "
+                  "(left_only = no denoised clean file, right_only = denoised row without an utterance)",
+                  missing[["split", "utt_id", "_merge"]].itertuples(index=False))
+        bad_path = [
+            (r.utt_id, r.denoised_clean_path)
+            for r in merged.itertuples(index=False)
+            if not {"clean", r.split}.issubset(Path(str(r.denoised_clean_path)).parts)
+            or Path(str(r.denoised_clean_path)).stem != r.utt_id
+            or str(r.denoised_clean_path) == str(r.clean_path)
+        ]
+        if bad_path:
+            _fail("Denoised clean paths that do not match their (split, utt_id) keys", bad_path)
+        merged["condition"] = "denoised_clean"
+        merged["noise_type"] = CLEAN_NOISE_TYPE
+        merged["snr_db"] = pd.array([pd.NA] * len(merged), dtype="Int64")
+        merged["audio_path"] = merged["denoised_clean_path"]
+        parts.append(merged)
 
     manifest = pd.concat(parts, ignore_index=True)
     manifest["snr_db"] = manifest["snr_db"].astype("Int64")
@@ -258,7 +304,7 @@ def build_manifest(mixtures_csv: Path, denoised_csv: Path, split: str,
         make_record_id(r.split, r.condition, r.utt_id, r.noise_type, r.snr_db)
         for r in manifest.itertuples(index=False)
     ]
-    manifest["_c"] = manifest["condition"].map({c: i for i, c in enumerate(CONDITIONS)})
+    manifest["_c"] = manifest["condition"].map({c: i for i, c in enumerate(ALL_CONDITIONS)})
     manifest["_n"] = manifest["noise_type"].map({n: i for i, n in enumerate((CLEAN_NOISE_TYPE, *NOISE_TYPES))})
     manifest["_s"] = -manifest["snr_db"].fillna(999)
     manifest = (manifest.sort_values(["_c", "_n", "_s", "utt_id"])[MANIFEST_COLUMNS].reset_index(drop=True))
@@ -277,7 +323,7 @@ def validate_manifest(manifest: pd.DataFrame, n_utterances: int | None = None,
     if n_utterances is not None:
         actual = manifest["condition"].value_counts().to_dict()
         expected = expected_counts(n_utterances, conditions)
-        if {c: actual.get(c, 0) for c in CONDITIONS if c in conditions or c in actual} != expected:
+        if {c: actual.get(c, 0) for c in ALL_CONDITIONS if c in conditions or c in actual} != expected:
             _fail(f"Manifest counts {actual} do not match expected {expected}")
 
 
@@ -446,7 +492,7 @@ def summarize(pred: pd.DataFrame) -> pd.DataFrame:
     df = pred.copy()
     df["snr_db"] = df["snr_db"].astype("string").fillna("none")
     levels = [aggregate(df, GROUP_COLUMNS).assign(level="cell")]
-    noisy = df[df["condition"] != "clean"]
+    noisy = df[~df["condition"].isin(UNMIXED_CONDITIONS)]
     if len(noisy):
         levels.append(aggregate(noisy.assign(snr_db="all"), GROUP_COLUMNS).assign(level="condition_noise_type"))
         levels.append(aggregate(noisy.assign(noise_type="all"), GROUP_COLUMNS).assign(level="condition_snr"))
@@ -454,7 +500,7 @@ def summarize(pred: pd.DataFrame) -> pd.DataFrame:
                       .assign(level="condition"))
     out = pd.concat(levels, ignore_index=True)
     order = {
-        "condition": {c: i for i, c in enumerate(CONDITIONS)},
+        "condition": {c: i for i, c in enumerate(ALL_CONDITIONS)},
         "noise_type": {n: i for i, n in enumerate((CLEAN_NOISE_TYPE, *NOISE_TYPES, "all"))},
         "snr_db": {s: i for i, s in enumerate(("none", *(str(s) for s in SNRS_DB), "all"))},
     }
@@ -468,11 +514,17 @@ def summarize(pred: pd.DataFrame) -> pd.DataFrame:
 
 
 def completeness(pred: pd.DataFrame) -> pd.DataFrame:
-    """Records per (model, split, condition) against the full-split expectation."""
+    """Records per (model, split, condition) against the full-split expectation.
+
+    The three main conditions are expected whenever any of them is present; a control
+    condition is expected only when it is present (it lives in its own predictions file).
+    """
     rows = []
     for (model, split), g in pred.groupby(["model", "split"]):
         counts = g["condition"].value_counts()
-        for cond, exp in expected_counts(EXPECTED_UTTERANCES[split]).items():
+        present = set(counts.index)
+        wanted = [c for c in ALL_CONDITIONS if c in present or (c in CONDITIONS and present & set(CONDITIONS))]
+        for cond, exp in expected_counts(EXPECTED_UTTERANCES[split], wanted).items():
             rows.append({"model": model, "split": split, "condition": cond,
                          "records": int(counts.get(cond, 0)), "expected_full_split": exp})
     out = pd.DataFrame(rows)
@@ -654,12 +706,12 @@ def frozen_config(transcriber_info: dict, normalizer_id: str, split: str, select
     missing = [k for k in MODEL_RUN_FIELDS if k not in transcriber_info]
     if missing:
         _fail(f"Transcriber info is missing run fields: {missing}")
-    unknown = set(conditions) - set(CONDITIONS)
+    unknown = set(conditions) - set(ALL_CONDITIONS)
     if unknown:
         _fail(f"Unknown conditions {sorted(unknown)}")
     return {**{k: transcriber_info[k] for k in MODEL_RUN_FIELDS},
             "normalizer_id": normalizer_id, "split": split, "selection": selection,
-            "conditions": [c for c in CONDITIONS if c in conditions],  # canonical order
+            "conditions": [c for c in ALL_CONDITIONS if c in conditions],  # canonical order
             "sample_rate": SAMPLE_RATE}
 
 
@@ -762,15 +814,20 @@ def run_inference(manifest: pd.DataFrame, transcriber: Transcriber, normalizer: 
 
 
 # --------------------------------------------------------------------------- CLI
-def default_output(model: str, split: str, pilot_per_cell: int | None) -> Path:
+def default_output(model: str, split: str, pilot_per_cell: int | None,
+                   conditions: Sequence[str] = CONDITIONS) -> Path:
+    # Control conditions get their own file, so the main predictions (and their run_info) stay untouched.
+    controls = [c for c in CONTROL_CONDITIONS if c in conditions]
+    suffix = "".join(f"_{c}" for c in controls)
     if pilot_per_cell:
-        return Path(f"results/asr/pilot/{split}/predictions_{model}_pilot{pilot_per_cell}.csv")
-    return Path(f"results/asr/{split}/predictions_{model}.csv")
+        return Path(f"results/asr/pilot/{split}/predictions_{model}{suffix}_pilot{pilot_per_cell}.csv")
+    return Path(f"results/asr/{split}/predictions_{model}{suffix}.csv")
 
 
 def _add_data_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--split", choices=SPLITS, required=True)
-    p.add_argument("--conditions", nargs="+", choices=CONDITIONS, default=list(CONDITIONS))
+    p.add_argument("--conditions", nargs="+", choices=ALL_CONDITIONS, default=list(CONDITIONS),
+                   help="default: the three main conditions; use 'denoised_clean' alone for the control run")
     p.add_argument("--mixtures", type=Path, default=DEFAULT_MIXTURES)
     p.add_argument("--denoised-metadata", type=Path, default=DEFAULT_DENOISED_METADATA)
     p.add_argument("--root", type=Path, default=Path("."), help="project root that manifest paths are relative to")
@@ -800,7 +857,7 @@ def cmd_run(args) -> None:
         manifest = select_pilot(manifest, args.pilot_per_cell)
     # Header checks for everything up front; finite-sample checks happen as each file is loaded.
     validate_audio_files(manifest, args.root, read_samples=False)
-    output = args.output or default_output(args.model, args.split, args.pilot_per_cell)
+    output = args.output or default_output(args.model, args.split, args.pilot_per_cell, args.conditions)
 
     if not run_info_path(output).exists() and output.exists() and output.stat().st_size > 0:
         _fail(f"{output} already contains results but {run_info_path(output).name} is missing; "
